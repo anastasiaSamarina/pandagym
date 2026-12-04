@@ -2,7 +2,7 @@
 import { icon } from './icons.js';
 import { goto, h, refresh, toast, modal, confirmBox, fmtDate, fmtNum, parseInput, todayISO, uid, nowISO, isISO, plural, WD, weekdayIdx } from './util.js';
 import { state, touch, markChanged, deleteWorkout, putMedia } from './store.js';
-import { compareItem, exMeta, ensureExercise, findExercise, historyOf, setsLine, filledSets, nameKey, similarTo, wName, fieldsOf, tempoText, normName } from './model.js';
+import { compareItem, exMeta, ensureExercise, findExercise, historyOf, setsLine, filledSets, nameKey, similarTo, wName, fieldsOf, tempoText, normName, COMPARE_MODES } from './model.js';
 import { shareWorkout } from './share.js';
 import { openTimer } from './timer.js';
 import { startRest } from './rest.js';
@@ -18,10 +18,11 @@ export function createWorkout({ date = todayISO(), day = '', from = null } = {})
   markChanged();
   return w;
 }
-/** Пустую тренировку, из которой ушли, не храним */
+/** Пустую тренировку, из которой ушли, не храним — с отметкой об удалении,
+ *  иначе копия, уже ушедшая в GitHub, «воскресала» бы при каждом синке */
 export function dropIfEmpty(id) {
   const db = state.db, w = db.workouts.find((x) => x.id === id);
-  if (w && !w.items.length && !w.plan && !w.note) { db.workouts = db.workouts.filter((x) => x.id !== id); markChanged(); }
+  if (w && !w.items.length && !w.plan && !w.note) deleteWorkout(id);
 }
 
 // ---------- добавление упражнения ----------
@@ -92,7 +93,9 @@ const mark = (el, cls) => { el.classList.remove('better', 'worse', 'same'); if (
 
 function setsCard(w, it, ctx) {
   const db = state.db, meta = exMeta(db, it.exercise);
-  const cmp0 = compareItem(db, w, it), prev = cmp0.prev;
+  // с чем сравнивать это упражнение: свой выбор (it.cmp) или общий из Настроек
+  const cmpMode = () => it.cmp || db.settings.compareMode || 'last';
+  const cmp0 = compareItem(db, w, it, cmpMode()), prev = cmp0.prev;
   const F = fieldsOf(it);
   const weighted = F.w;
   const chip = h('div', { class: 'chips' });
@@ -100,11 +103,16 @@ function setsCard(w, it, ctx) {
   const tbody = h('tbody');
 
   const paint = () => {
-    const c = compareItem(db, w, it);
+    const c = compareItem(db, w, it, cmpMode());
     rows.forEach((r, i) => { mark(r.w, c.cells[i] && c.cells[i].w); mark(r.r, c.cells[i] && c.cells[i].r); });
     const parts = [];
     const fmtBig = (x) => Math.round(x).toLocaleString('ru-RU');
-    if (!c.prev) parts.push(h('span', { class: 'chip' }, 'раньше не было'));
+    // «раньше не было» — упражнения вообще нигде нет; «нет более ранних» — оно встречалось
+    // (в другой тренировке или позже этой даты), но заполненных значений раньше нет
+    if (!c.prev) {
+      const known = db.workouts.some((x) => x.id !== w.id && x.items.some((y) => y.type === 'sets' && nameKey(y.exercise) === nameKey(it.exercise)));
+      parts.push(h('span', { class: 'chip' }, known ? 'нет более ранних записей' : 'раньше не было'));
+    }
     else {
       if (c.roundsDelta) parts.push(h('span', { class: 'chip ' + (c.roundsDelta > 0 ? 'better' : 'worse') }, `${c.roundsDelta > 0 ? '+' : '−'}${Math.abs(c.roundsDelta)} ${plural(c.roundsDelta, ['круг', 'круга', 'кругов'])}`));
       if (c.volPct !== null && Math.abs(c.volPct) >= 0.5) {
@@ -136,7 +144,11 @@ function setsCard(w, it, ctx) {
   }
   it.sets.forEach((s, i) => tbody.append(...buildRow(s, i)));
 
-  const prevLine = prev ? h('div', { class: 'prev' }, `${prev.label || 'Прошлый раз'} · ${fmtDate(prev.w.date, false)}: `, h('span', {}, setsLine(prev.it.sets)), prev.it.tempo && tempoText(prev.it) ? ` · темп ${tempoText(prev.it)}` : '') : null;
+  const cmpSel = h('select', { class: 'sel cmp-sel', 'aria-label': 'С чем сравнивать это упражнение', onchange: (e) => { it.cmp = e.target.value; touch(w); ctx.rerender(); } },
+    COMPARE_MODES.map(([k, l]) => h('option', { value: k, selected: k === cmpMode() }, l)));
+  const prevLine = prev ? h('div', { class: 'prev row between wrap' },
+    h('span', { class: 'grow' }, `${prev.label || 'Прошлый раз'} · ${fmtDate(prev.w.date, false)}: `, setsLine(prev.it.sets), prev.it.tempo && tempoText(prev.it) ? ` · темп ${tempoText(prev.it)}` : ''),
+    cmpSel) : null;
   const unit = meta.unit === 'sec' ? 'Сек' : 'Повт';
   const star = h('button', { class: 'ico star' + (meta.fav ? ' on' : ''), title: 'В избранное', 'aria-label': 'В избранное', onclick: (ev) => { const e = ensureExercise(db, it.exercise); e.fav = !e.fav; markChanged(); star.replaceChildren(icon(e.fav ? 'star' : 'starO')); star.classList.toggle('on', e.fav); } }, icon(meta.fav ? 'star' : 'starO'));
   // темп: 4 числа — подъём, пауза вверху, опускание, пауза внизу
@@ -161,17 +173,17 @@ function setsCard(w, it, ctx) {
       h('button', { class: 'btn small grow', onclick: () => { const l = it.sets[it.sets.length - 1] || {}; it.sets.push({ w: l.w ?? null, r: l.r ?? null, note: '' }); touch(w); ctx.rerender(); } }, icon('plus'), 'Подход'),
       ...mediaButtons(it, w, ctx.rerender)),
     h('button', { class: 'btn rest-big', title: 'Время отдыха меняется в Настройках', onclick: () => startRest(restSec) }, icon('timer'), `Отдых ${restSec} с`),
-    it.note ? h('input', { class: 'note-in', placeholder: 'Комментарий к упражнению', value: it.note || '', oninput: (e) => { it.note = e.target.value; touch(w); } }) : null,
     linkStrip(it, w, ctx.rerender),
     mediaStrip(it, w, ctx.rerender));
   paint();
   return card;
 }
 
-/** Меню «⋯» у упражнения: настройка полей и удаление */
+/** Меню «⋯» у упражнения: настройка полей, порядок и удаление */
 function exMenu(w, it, ctx) {
   modal((close) => h('div', {}, h('h3', {}, it.exercise),
     h('div', { class: 'col' },
+      h('button', { class: 'btn', onclick: () => { close(); const i = w.items.indexOf(it); if (i > 0) { w.items.splice(i, 1); w.items.unshift(it); touch(w); ctx.rerender(); } } }, icon('up'), 'Переместить в начало'),
       h('button', { class: 'btn', onclick: () => { close(); fieldsDialog(w, it, ctx); } }, icon('sliders'), 'Редактировать упражнение (поля)'),
       h('button', { class: 'btn danger', onclick: () => { close(); ctx.remove(it); } }, icon('trash'), 'Удалить упражнение'),
       h('button', { class: 'btn', onclick: close }, 'Закрыть'))));
@@ -215,11 +227,17 @@ function fieldsDialog(w, it, ctx) {
 
 // ---------- свободный и интервальный блоки ----------
 function freeCard(w, it, ctx) {
+  const db = state.db;
+  const restSec = Number(db.settings.restSec) || 60;
   return h('article', { class: 'card ex' },
     h('header', { class: 'ex-head' }, h('input', { class: 'title-in', placeholder: 'Название блока', value: it.title || '', oninput: (e) => { it.title = e.target.value; touch(w); } }),
-      h('div', { class: 'ex-tools' }, h('button', { class: 'ico', onclick: () => ctx.move(it, -1) }, '↑'), h('button', { class: 'ico', onclick: () => ctx.move(it, 1) }, '↓'), h('button', { class: 'ico del', title: 'Удалить блок', 'aria-label': 'Удалить блок', onclick: () => ctx.remove(it) }, icon('trash')))),
+      h('div', { class: 'ex-tools' },
+        h('button', { class: 'ico', title: 'Выше', 'aria-label': 'Выше', disabled: w.items.indexOf(it) === 0, onclick: () => ctx.move(it, -1) }, icon('up')),
+        h('button', { class: 'ico', title: 'Ниже', 'aria-label': 'Ниже', disabled: w.items.indexOf(it) === w.items.length - 1, onclick: () => ctx.move(it, 1) }, icon('down')),
+        h('button', { class: 'ico del', title: 'Удалить блок', 'aria-label': 'Удалить блок', onclick: () => ctx.remove(it) }, icon('trash')))),
     h('textarea', { class: 'area', rows: 4, placeholder: 'Любой текст: что делали, сообщение от тренера…', oninput: (e) => { it.text = e.target.value; touch(w); } }, it.text || ''),
     h('div', { class: 'tools' }, ...mediaButtons(it, w, ctx.rerender)),
+    h('button', { class: 'btn rest-big', title: 'Время отдыха меняется в Настройках', onclick: () => startRest(restSec) }, icon('timer'), `Отдых ${restSec} с`),
     linkStrip(it, w, ctx.rerender),
     mediaStrip(it, w, ctx.rerender));
 }
@@ -227,19 +245,30 @@ const fmtT = (t) => `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
 const tabataTotal = (it) => (it.work || 0) * (it.rounds || 0) + (it.rest || 0) * Math.max((it.rounds || 1) - 1, 0);
 
 /** Настройка табаты: формат, работа / отдых / раунды со стрелками, список движений */
+/** Типичные работа/отдых/раунды для каждого формата — подставляются при его выборе.
+ *  AMRAP — один непрерывный блок «сколько кругов успеешь за время», поэтому отдых 0 и 1 раунд. */
+const TIMER_PRESETS = {
+  'Табата': { work: 20, rest: 10, rounds: 8 },
+  'EMOM': { work: 60, rest: 0, rounds: 10 },
+  'AMRAP': { work: 600, rest: 0, rounds: 1 },
+  'Круговая': { work: 40, rest: 20, rounds: 6 },
+};
+
 function tabataDialog(w, it, ctx) {
   const D = { format: it.format || 'Табата', work: it.work ?? 20, rest: it.rest ?? 10, rounds: it.rounds ?? 8, moves: it.moves || '' };
   const total = h('b', {});
   const upd = () => { total.textContent = tabataTotal(D) ? fmtT(tabataTotal(D)) : '—'; };
+  const vals = {}; // поля-числа, чтобы пресет мог их обновить
   const stepper = (key, label, unit, step, min) => {
     const val = h('input', { class: 'tb-val', inputmode: 'numeric', 'aria-label': label, value: D[key], onfocus: (e) => e.target.select(), oninput: (e) => { D[key] = Math.max(min, Number(e.target.value) || 0); upd(); } });
+    vals[key] = val;
     const bump = (d) => { D[key] = Math.max(min, (Number(D[key]) || 0) + d); val.value = D[key]; upd(); };
     return h('div', { class: 'tb-step' }, h('small', { class: 'muted' }, label),
       h('div', { class: 'tb-ctl' }, h('button', { class: 'tb-btn', 'aria-label': `${label} меньше`, onclick: () => bump(-step) }, '−'), val, h('button', { class: 'tb-btn', 'aria-label': `${label} больше`, onclick: () => bump(step) }, '+')),
       h('small', { class: 'muted' }, unit));
   };
   const fmtRow = h('div', { class: 'pf' });
-  const paintFmt = () => fmtRow.replaceChildren(...['Табата', 'EMOM', 'AMRAP', 'Круговая', 'Другое'].map((f) => h('button', { class: 'pill' + (D.format === f ? ' on' : ''), onclick: () => { D.format = f; paintFmt(); } }, f)));
+  const paintFmt = () => fmtRow.replaceChildren(...Object.keys(TIMER_PRESETS).map((f) => h('button', { class: 'pill' + (D.format === f ? ' on' : ''), onclick: () => { if (D.format !== f) { D.format = f; const p = TIMER_PRESETS[f]; for (const k of ['work', 'rest', 'rounds']) { D[k] = p[k]; vals[k].value = p[k]; } upd(); } paintFmt(); } }, f)));
   paintFmt(); upd();
   modal((close) => h('div', {}, h('h3', {}, 'Настройка таймера'), fmtRow,
     h('div', { class: 'tb-steppers' }, stepper('work', 'Работа', 'сек', 5, 5), stepper('rest', 'Отдых', 'сек', 5, 0), stepper('rounds', 'Раунды', '', 1, 1)),
@@ -296,17 +325,12 @@ export function workoutView(id) {
   };
 
   function build() {
-    const copyDate = h('input', { type: 'date', class: 'hidden-date', value: todayISO(), 'aria-label': 'Дата копии', onchange: (e) => {
-      if (!isISO(e.target.value)) return;
-      const n = createWorkout({ date: e.target.value, from: w });
-      toast(`Скопировано на ${fmtDate(n.date)}`); location.hash = '#/w/' + n.id;
-    } });
     const dateIn = h('input', { type: 'date', class: 'date-in', value: isISO(w.date) ? w.date : '', onchange: (e) => { if (isISO(e.target.value)) { w.date = e.target.value; touch(w); ctx.rerender(); } } });
     const head = h('section', { class: 'card wk-head' },
       h('a', { class: 'back', href: '#/', 'aria-label': 'Назад', title: 'Назад' }, icon('back')),
       h('div', { class: 'row wrap actions' },
         h('button', { class: 'btn small primary icon-only', title: 'Поделиться картинкой', 'aria-label': 'Поделиться', onclick: () => shareWorkout(w) }, icon('share')),
-        h('span', { class: 'copy-wrap' }, h('button', { class: 'btn small', title: 'Скопировать тренировку на другую дату', onclick: () => { try { copyDate.showPicker(); } catch { copyDate.click(); } } }, icon('copy'), 'Копия'), copyDate),
+        h('button', { class: 'btn small', title: 'Скопировать тренировку на другую дату', onclick: () => copyDialog(w) }, icon('copy'), 'Копия'),
         h('button', { class: 'btn small danger', title: 'Удалить тренировку', 'aria-label': 'Удалить', onclick: removeWorkout }, icon('trash'))),
       h('label', { class: 'fld' }, h('span', {}, 'Название'),
         h('input', { class: 'title-in', placeholder: `Тренировка ${w.date}`, value: (w.day && w.day.length <= 2) ? `День ${w.day}` : w.day || '', oninput: (e) => { w.day = e.target.value; touch(w); } })),
@@ -325,7 +349,7 @@ export function workoutView(id) {
     if (!(await confirmBox(`Удалить тренировку «${wName(w) || w.date}» от ${fmtDate(w.date)}?`, 'Удалить'))) return;
     const snap = JSON.parse(JSON.stringify(w));
     deleteWorkout(w.id);
-    location.hash = '#/';
+    goto('#/'); // именно goto: обычный location.hash перетирался history.back() закрывающейся шторки — и оставался экран «не найдена»
     toast('Тренировка удалена', 8000, { label: 'Отменить', fn: () => {
       snap.updated = nowISO();
       state.db.workouts.push(snap);

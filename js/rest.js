@@ -77,11 +77,11 @@ function askNotify() {
 
 /** Освободить звук: музыка у телефона возвращается к обычной громкости */
 function releaseAudio() { try { if (ctx && ctx.state === 'running') ctx.suspend(); } catch { /* ignore */ } }
-let bar = null, tick = null, endAt = 0, done = false, lock = null;
+let bar = null, tick = null, alignT = null, endAt = 0, done = false, lock = null;
 const fmt = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
 export function stopRest() {
-  clearInterval(tick); tick = null;
+  clearInterval(tick); tick = null; clearTimeout(alignT); alignT = null;
   if (bar) { bar.remove(); bar = null; }
   try { lock && lock.release(); } catch { /* ignore */ } lock = null;
   if (keep) { try { keep.pause(); keep.removeAttribute('src'); keep.load(); } catch { /* ignore */ } keep = null; }
@@ -93,12 +93,21 @@ export function startRest(sec) {
   audio(); // «разбудить» звук прямо в обработчике нажатия — иначе браузер его не разрешит
   keepAlive('Отдых'); askNotify();
   endAt = Date.now() + sec * 1000; done = false;
+  let paint = () => {};
+  // тики ровно в момент смены секунды: экран обновляется раз в секунду, а не четыре (экономия батареи)
+  const startTick = () => {
+    clearInterval(tick); tick = null; clearTimeout(alignT); alignT = null;
+    alignT = setTimeout(() => { alignT = null; paint(); tick = setInterval(paint, 1000); }, Math.max(50, (endAt - Date.now()) % 1000));
+  };
+  const bump = (d) => { if (done) return; endAt = Math.max(Date.now() + 1000, endAt + d * 1000); startTick(); paint(); };
   const time = h('b', { class: 'rest-time' }), label = h('span', { class: 'rest-label' }, 'Отдых');
   bar = h('div', { class: 'rest-bar', role: 'timer' }, label, time,
+    h('button', { class: 'btn rest-x', title: 'Минус 10 секунд', 'aria-label': 'Убавить 10 секунд', onclick: () => bump(-10) }, '−10 с'),
+    h('button', { class: 'btn rest-x', title: 'Плюс 10 секунд', 'aria-label': 'Прибавить 10 секунд', onclick: () => bump(10) }, '+10 с'),
     h('button', { class: 'btn rest-x', 'aria-label': 'Остановить отдых', onclick: stopRest }, icon('x')));
   document.body.append(bar);
   try { navigator.wakeLock && navigator.wakeLock.request('screen').then((l) => { lock = l; }).catch(() => {}); } catch { /* ignore */ }
-  const paint = () => {
+  paint = () => {
     const left = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
     time.textContent = fmt(left); if (left > 0 && time.dataset.s !== String(left)) setMediaTitle(`Отдых ${fmt(left)}`);
     if (left <= 3 && left > 0 && soundOn() && time.dataset.s !== String(left)) beep(660, 90, 0.15);
@@ -109,7 +118,7 @@ export function startRest(sec) {
       setTimeout(() => { if (bar && done) stopRest(); }, 15000);
     }
   };
-  paint(); tick = setInterval(paint, 250);
+  paint(); startTick();
 }
 
 // вернулись в приложение — сразу обновить время, не дожидаясь следующего «тика»

@@ -26,8 +26,10 @@ export function openTimer({ title = 'Таймер', work = 20, rest = 10, rounds
   const total = h('div', { class: 'timer-total' });
   const wrap = h('div', { class: 'timer prep' },
     h('div', { class: 'timer-title' }, title), label, big, sub, total,
-    h('div', { class: 'row center' },
+    h('div', { class: 'row center wrap' },
       h('button', { class: 'btn', onclick: () => { paused = !paused; pauseBtn.textContent = paused ? '▶ Продолжить' : '⏸ Пауза'; } }, ''),
+      h('button', { class: 'btn', title: 'Убавить 5 секунд у текущей фазы', onclick: () => bump(-5) }, '−5 с'),
+      h('button', { class: 'btn', title: 'Прибавить 5 секунд к текущей фазе', onclick: () => bump(5) }, '+5 с'),
       h('button', { class: 'btn', onclick: () => next() }, 'Пропустить ⏭'),
       h('button', { class: 'btn danger', onclick: close }, 'Закрыть')));
   const pauseBtn = wrap.querySelector('.btn');
@@ -44,9 +46,11 @@ export function openTimer({ title = 'Таймер', work = 20, rest = 10, rounds
     const m = Math.floor(Math.max(0, remaining()) / 60), s = Math.max(0, remaining()) % 60;
     total.textContent = `Осталось всего ${m}:${String(s).padStart(2, '0')}`;
   }
+  /** Удлинить/укоротить текущую фазу на d секунд (минимум 1 с) */
+  function bump(d) { if (i >= phases.length) return; left = Math.max(1, left + d); paint(); }
   function next() {
     i++;
-    if (i >= phases.length) { beep(660, 600); label.textContent = 'Готово!'; big.textContent = '✓'; sub.textContent = ''; clearInterval(timerId); return; }
+    if (i >= phases.length) { beep(660, 600); label.textContent = 'Готово!'; big.textContent = '✓'; sub.textContent = ''; clearInterval(timerId); if (lock) { lock.release().catch(() => {}); lock = null; } return; }
     left = phases[i].sec; beep(phases[i].kind === 'work' ? 1000 : 600, 300); paint();
   }
   function close() { clearInterval(timerId); wrap.remove(); if (lock) lock.release().catch(() => {}); }

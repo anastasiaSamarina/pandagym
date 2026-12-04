@@ -5,16 +5,18 @@ import { touch, putMedia } from './store.js';
 import { mediaUrl } from './sync.js';
 
 // ---------- файлы: фото, GIF, короткие видео (хранятся как есть, без пережатия) ----------
-const EXTS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'mp4', 'm4v', 'mov', 'webm'];
+// jpeg-семейство (jfif/jif/jfi) — это тот же jpg; heic с iPhone может не показываться в Chrome
+const EXTS = ['jpg', 'jpeg', 'jfif', 'jif', 'jfi', 'png', 'gif', 'webp', 'avif', 'bmp', 'ico', 'heic', 'heif', 'hif', 'mp4', 'm4v', 'mov', 'webm', '3gp'];
 const MAX_MB = 25;
-export const isVideoId = (id) => /\.(mp4|m4v|mov|webm)$/i.test(id);
+export const isVideoId = (id) => /\.(mp4|m4v|mov|webm|3gp)$/i.test(id);
 /** Только расширения в accept: тогда телефон открывает обычный выбор файлов, а не только «Google Фото» */
 const ACCEPT = EXTS.map((e) => '.' + e).join(',');
+const ALIAS = { jpeg: 'jpg', jfif: 'jpg', jif: 'jpg', jfi: 'jpg' }; // разные имена одного формата → храним единый .jpg
 function extOf(f) {
   const m = /\.(\w+)$/.exec(f.name || ''); const e = m && m[1].toLowerCase();
-  if (e && EXTS.includes(e)) return e === 'jpeg' ? 'jpg' : e;
+  if (e && EXTS.includes(e)) return ALIAS[e] || e;
   const t = (f.type || '').split('/')[1] || '';
-  return EXTS.includes(t) ? t : /^image/.test(f.type) ? 'jpg' : /^video/.test(f.type) ? 'mp4' : null;
+  return EXTS.includes(t) ? ALIAS[t] || t : /^image/.test(f.type) ? 'jpg' : /^video/.test(f.type) ? 'mp4' : null;
 }
 function attach(it, w, rerender) {
   const input = h('input', { type: 'file', accept: ACCEPT, multiple: true, style: 'display:none' });
@@ -22,7 +24,7 @@ function attach(it, w, rerender) {
     let added = 0;
     for (const f of [...input.files]) {
       const ext = extOf(f);
-      if (!ext) { toast(`«${f.name}»: такой формат не поддерживается (jpg, png, gif, webp, mp4)`, 5000); continue; }
+      if (!ext) { toast(`«${f.name}»: такой формат не поддерживается (jpg, png, gif, webp, avif, heic, mp4…)`, 5000); continue; }
       if (f.size > MAX_MB * 1024 * 1024) { toast(`«${f.name}» больше ${MAX_MB} МБ — сожми видео или добавь ссылкой`, 6000); continue; }
       try { const id = uid('m') + '.' + ext; await putMedia(id, f, false); (it.media ||= []).push(id); added++; }
       catch (e) { toast(e.message || 'Не удалось добавить файл', 4000); }
@@ -37,6 +39,9 @@ function openImage(src) { modal((close) => h('img', { src, class: 'big-img', onc
 export function mediaStrip(it, w, rerender) {
   if (!it.media || !it.media.length) return null;
   const remove = (id) => h('button', { class: 'x', title: 'Убрать', 'aria-label': 'Убрать', onclick: () => { it.media = it.media.filter((m) => m !== id); touch(w); rerender(); } }, icon('x'));
+  // порядок картинок: ← → у каждой миниатюры меняют её местами с соседней
+  const move = (id, d) => { const arr = it.media, i = arr.indexOf(id), j = i + d; if (j < 0 || j >= arr.length) return; [arr[i], arr[j]] = [arr[j], arr[i]]; touch(w); rerender(); };
+  const mv = (id, d, dir, label) => { const i = it.media.indexOf(id); return h('button', { class: 'mv ' + (d < 0 ? 'l' : 'r'), title: label, 'aria-label': label, disabled: d < 0 ? i === 0 : i === it.media.length - 1, onclick: () => move(id, d) }, icon(dir)); };
   return h('div', { class: 'media-strip' }, it.media.map((id) => {
     if (isVideoId(id)) {
       // видео играет прямо в карточке: без звука, по кругу, само (когда попадает на экран)
@@ -48,11 +53,11 @@ export function mediaStrip(it, w, rerender) {
         if ('IntersectionObserver' in window) new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) v.play().catch(() => {}); else v.pause(); }), { threshold: 0.4 }).observe(v);
         else v.play().catch(() => {});
       });
-      return h('div', { class: 'thumb-wrap video-wrap' }, v, remove(id));
+      return h('div', { class: 'thumb-wrap video-wrap' }, v, remove(id), mv(id, -1, 'chevleft', 'Сдвинуть влево'), mv(id, 1, 'chevright', 'Сдвинуть вправо'));
     }
     const img = h('img', { alt: '', class: 'thumb', onclick: () => img.src && openImage(img.src) });
     mediaUrl(id).then((u) => { if (u) img.src = u; else img.replaceWith(h('div', { class: 'thumb missing' }, 'нет файла')); });
-    return h('div', { class: 'thumb-wrap' }, img, remove(id));
+    return h('div', { class: 'thumb-wrap' }, img, remove(id), mv(id, -1, 'chevleft', 'Сдвинуть влево'), mv(id, 1, 'chevright', 'Сдвинуть вправо'));
   }));
 }
 
