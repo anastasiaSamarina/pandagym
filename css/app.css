@@ -90,6 +90,10 @@ input.note-in { min-height: 38px; font-size: .9rem; margin-top: 6px; }
 .media-strip { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; } .thumb-wrap { position: relative; }
 .thumb { width: 96px; height: 96px; object-fit: cover; border-radius: 10px; background: var(--line); display: block; cursor: zoom-in; } .thumb.missing { display: grid; place-items: center; font-size: .7rem; color: var(--muted); }
 .thumb-wrap .x { position: absolute; top: 2px; right: 2px; border: 0; border-radius: 99px; width: 22px; height: 22px; background: rgba(0, 0, 0, .55); color: #fff; font-size: .7rem; cursor: pointer; }
+.thumb-wrap .mv { position: absolute; bottom: 2px; border: 0; border-radius: 99px; width: 22px; height: 22px; background: rgba(0, 0, 0, .55); color: #fff; cursor: pointer; padding: 0; display: grid; place-items: center; }
+.thumb-wrap .mv.l { left: 2px; } .thumb-wrap .mv.r { right: 2px; }
+.thumb-wrap .mv .ic { width: 14px; height: 14px; margin: 0; }
+.thumb-wrap .mv:disabled { opacity: .3; cursor: default; pointer-events: none; }
 .big-img { max-width: 100%; max-height: 80vh; border-radius: 10px; display: block; margin: auto; }
 
 /* ---------- журнал, календарь ---------- */
@@ -238,6 +242,7 @@ table.sets th { text-align: center; }
 .thumb-wrap .x .ic { width: 14px; height: 14px; margin: 0; }
 
 .rest-x { min-width: 48px; min-height: 44px; padding: 0 12px; }
+.prev .cmp-sel { min-height: 30px; padding: 2px 8px; font-size: .8rem; flex: none; }
 
 .tbl-wrap { overflow-x: auto; } table.body-tbl th small { display: block; font-weight: 400; color: var(--muted); } table.body-tbl td { text-align: center; padding: 8px 4px; vertical-align: middle; font-size: 1.05rem; }
 table.body-tbl td.dt { text-align: left; font-weight: 600; cursor: pointer; white-space: nowrap; font-size: .95rem; } .dl-d { display: block; color: var(--muted); font-size: .72rem; }

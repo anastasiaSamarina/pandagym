@@ -1,6 +1,6 @@
 // Картинка тренировки для "Поделиться": рисуем таблицу на canvas и кладём PNG в буфер обмена.
 import { iconPath } from './icons.js';
-import { compareItem, exMeta, num, wName } from './model.js';
+import { compareItem, exMeta, num, wName, nameKey } from './model.js';
 import { state } from './store.js';
 import { fmtDate, fmtNum, toast, download, plural } from './util.js';
 
@@ -37,7 +37,12 @@ export function renderWorkoutCanvas(w, { withColors = true } = {}) {
       // «что и где изменилось» к прошлому разу
       const toks = [];
       if (withColors) {
-        if (!cmp.prev) toks.push({ t: 'Новое упражнение — сравнить не с чем', cls: 'muted' });
+        if (!cmp.prev) {
+          // упражнение могло встречаться раньше — но без заполненных значений или позже этой даты;
+          // тогда «новое» было бы неправдой
+          const known = db.workouts.some((x) => x.id !== w.id && x.items.some((y) => y.type === 'sets' && nameKey(y.exercise) === nameKey(it.exercise)));
+          toks.push({ t: known ? 'Сравнить не с чем: нет более ранних записей' : 'Новое упражнение — сравнить не с чем', cls: 'muted' });
+        }
         else {
           const ps = cmp.prev.it.sets, filled = (x) => x && (num(x.w) !== null || num(x.r) !== null), us = meta.unit === 'sec' ? 'сек' : 'повт';
           toks.push({ t: `К прошлому разу (${fmtDate(cmp.prev.w.date, false)}):`, cls: 'muted' });

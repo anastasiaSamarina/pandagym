@@ -130,7 +130,7 @@ export function settingsView() {
     h('section', { class: 'card' }, h('h3', {}, 'Вид'),
       field('Тема', h('select', { class: 'sel', value: D.theme, onchange: (e) => { D.theme = e.target.value; touched(); } },
         h('option', { value: 'auto' }, 'Как в системе'), h('option', { value: 'light' }, 'Светлая'), h('option', { value: 'dark' }, 'Тёмная')))),
-    h('p', { class: 'muted small' }, 'Версия 5 (2026-11-24) · данные: ', `${db.workouts.length} тренировок, ${db.exercises.length} упражнений`),
+    h('p', { class: 'muted small' }, 'Версия 6 (2026-12-04) · данные: ', `${db.workouts.length} тренировок, ${db.exercises.length} упражнений`),
     bar);
   return root;
 }

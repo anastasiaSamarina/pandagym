@@ -1,7 +1,8 @@
 // Service worker: делает приложение рабочим без сети.
-// Стратегия: сначала пробуем сеть (всегда свежая версия), а если сети нет или она тормозит больше 4 секунд — отдаём из кэша.
+// Стратегия «из кэша сразу, сеть — в фоне» (stale-while-revalidate):
+// приложение открывается мгновенно даже на медленной связи, новая версия приезжает к следующему открытию.
 // Запросы к GitHub API не кэшируем — данные хранятся в IndexedDB (см. js/store.js).
-const CACHE = 'gym-v5'; // поменяй версию, если хочешь принудительно сбросить кэш у всех
+const CACHE = 'gym-v6'; // поменяй версию, если хочешь принудительно сбросить кэш у всех
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css', 'vendor/jszip.min.js',
   'js/main.js', 'js/util.js', 'js/model.js', 'js/store.js', 'js/sync.js', 'js/xlsx-lite.js', 'js/excel-io.js',
@@ -18,16 +19,11 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
   e.respondWith((async () => {
     const cache = await caches.open(CACHE);
-    try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 4000);
-      const res = await fetch(req, { cache: 'no-cache', signal: ctrl.signal }); // no-cache: обойти HTTP-кэш браузера
-      clearTimeout(timer);
-      if (res.ok) cache.put(req, res.clone());
-      return res;
-    } catch {
-      const cached = await cache.match(req, { ignoreSearch: true });
-      return cached || (req.mode === 'navigate' ? cache.match('index.html') : Response.error());
-    }
+    const cached = await cache.match(req, { ignoreSearch: true });
+    // обновление в фоне: результат ляжет в кэш и попадёт на экран при следующем открытии
+    const fresh = fetch(req, { cache: 'no-cache' }).then((res) => { if (res.ok) cache.put(req, res.clone()); return res; }).catch(() => null);
+    if (cached) { fresh.catch(() => {}); return cached; }
+    const res = await fresh;
+    return res || (req.mode === 'navigate' ? cache.match('index.html') : Response.error());
   })());
 });

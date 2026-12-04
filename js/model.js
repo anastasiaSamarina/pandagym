@@ -116,9 +116,12 @@ export function historyOf(db, name) {
   out.sort((a, b) => (a.w.date < b.w.date ? -1 : a.w.date > b.w.date ? 1 : (a.w.created || '') < (b.w.created || '') ? -1 : 1));
   return out;
 }
+/** Запись w1 «была раньше» записи w2: по дате, а при одной дате — по времени создания
+ *  (иначе копия тренировки на тот же день не видела оригинал и писала «раньше не было»). */
+const wasEarlier = (w1, w2) => w1.date < w2.date || (w1.date === w2.date && (w1.created || '') < (w2.created || ''));
 /** Последнее такое же упражнение РАНЬШЕ по дате (хоть вчера, хоть месяц назад) */
 export function prevOf(db, w, it) {
-  const h = historyOf(db, it.exercise).filter((e) => e.w.id !== w.id && e.w.date < w.date);
+  const h = historyOf(db, it.exercise).filter((e) => e.w.id !== w.id && wasEarlier(e.w, w));
   return h.length ? h[h.length - 1] : null;
 }
 
@@ -164,7 +167,7 @@ export function diffSets(prevSets, curSets, assist = false) {
 export const COMPARE_MODES = [['last', 'С прошлым разом'], ['best', 'С лучшим разом'], ['avg4', 'Со средним за 4 раза']];
 export function refFor(db, w, it, mode = 'last') {
   const meta = exMeta(db, it.exercise);
-  const hist = historyOf(db, it.exercise).filter((e) => e.w.id !== w.id && e.w.date < w.date);
+  const hist = historyOf(db, it.exercise).filter((e) => e.w.id !== w.id && wasEarlier(e.w, w));
   if (!hist.length) return null;
   if (mode === 'best') {
     let best = hist[0], bv = setStats(best.it.sets, meta).vol;
@@ -317,7 +320,23 @@ export function similarExercises(db) {
 }
 
 // ---------- слияние при синхронизации ----------
-/** Слить две базы: тренировки по id (побеждает более поздний updated), удаления учитываются */
+/** «Отпечаток» данных, которые синхронизируются — без rev и личных настроек устройства.
+ *  Синк сравнивает его с тем, что уже лежит в репозитории, и не делает пустой коммит,
+ *  если содержимое не изменилось (иначе каждое открытие приложения создавало бы коммит). */
+export function dataKey(db) {
+  const st = { ...(db.settings || {}) };
+  delete st.currentCycle; delete st.cycleSet; // выбор цикла — решение каждого устройства
+  const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  return JSON.stringify([st,
+    [...(db.workouts || [])].sort(byId),
+    [...(db.measures || [])].sort((a, b) => (a.date < b.date ? -1 : 1)),
+    [...(db.exercises || [])].sort((a, b) => (a.name < b.name ? -1 : 1)),
+    [...(db.deleted || [])].sort(byId)]);
+}
+
+/** Слить две базы: тренировки по id (побеждает более поздний updated), удаления учитываются.
+ *  Замеры тоже удаляются «навсегда»: у удалённой даты остаётся отметка «m:дата» в deleted,
+ *  иначе удалённый замер возвращался бы с другого устройства при каждом синке. */
 export function mergeDb(local, remote) {
   const out = emptyDb();
   const delMap = new Map();
@@ -333,7 +352,8 @@ export function mergeDb(local, remote) {
   out.deleted = [...delMap].map(([id, at]) => ({ id, at })).filter((d) => !wm.has(d.id) || (wm.get(d.id).updated || '') <= d.at);
   const mm = new Map();
   for (const m of [...remote.measures, ...local.measures]) mm.set(m.date, m); // при совпадении даты — локальная запись
-  out.measures = [...mm.values()].sort((a, b) => (a.date < b.date ? -1 : 1));
+  const goneMeasures = new Set([...delMap.keys()].filter((id) => String(id).startsWith('m:')).map((id) => String(id).slice(2)));
+  out.measures = [...mm.values()].filter((m) => !goneMeasures.has(m.date)).sort((a, b) => (a.date < b.date ? -1 : 1));
   const em = new Map();
   for (const e of [...remote.exercises, ...local.exercises]) em.set(e.name, e);
   // упражнение, которое уже объединили с другим (его название лежит в синонимах другого) и которое нигде не используется,

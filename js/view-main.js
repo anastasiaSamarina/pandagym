@@ -2,7 +2,7 @@ import { icon } from './icons.js';
 // Основные экраны: журнал (с календарём), аналитика, замеры.
 import { confirmBox } from './util.js';
 import { copyTable } from './charts.js';
-import { goto, plural, h, put, refresh, toast, modal, fmtDate, fmtNum, fmtShort, parseInput, todayISO, isISO, addDays, weekStart, weekdayIdx, parseISO, daysBetween, WD, MONTHS_NOM, isoDate, pad } from './util.js';
+import { goto, plural, h, put, refresh, toast, modal, fmtDate, fmtNum, fmtShort, parseInput, todayISO, isISO, addDays, weekStart, weekdayIdx, parseISO, daysBetween, WD, MONTHS_NOM, isoDate, pad, nowISO } from './util.js';
 import { state, markChanged } from './store.js';
 import { filledSets, exMeta, ensureExercise, findExercise, historyOf, setStats, plateau, plateauFor, plateauCfg, weekCounts, weekStreak, compareItem, COMPARE_MODES, workoutDates, setsLine, nameKey, num, similarExercises, wName, dayBadge } from './model.js';
 import { createWorkout } from './view-workout.js';
@@ -64,7 +64,7 @@ function weekCard() {
     h('div', { class: 'grow' },
       h('b', {}, done >= goal ? 'Цель недели выполнена' : `На этой неделе ${done} из ${goal}`),
       h('div', { class: 'wk-days' }, days.map((d, i) => h('span', { class: 'wd' + (dates.has(d) ? ' done' : '') + (d === today ? ' today' : '') }, WD[i]))),
-      h('small', { class: 'muted' }, `Серия недель по плану: ${weekStreak(db, today)}`)));
+      h('small', { class: 'muted', title: 'Сколько недель подряд цель по числу тренировок была выполнена. Недели без единой тренировки (отпуск, болезнь) серию не прерывают — прерывает только неделя, где тренировки были, но цели не хватило.' }, `Серия недель по плану: ${weekStreak(db, today)}`)));
 }
 
 let calMonth = null, calAnchor = '';
@@ -414,6 +414,8 @@ export function bodyView() {
     const rec = { date: date.value, ...Object.fromEntries(BODY.map(([k]) => [k, num(parseInput(inputs[k].value))])) };
     if (BODY.every(([k]) => rec[k] === null)) { toast('Заполни хотя бы одно поле — пустую запись сохранить нельзя'); return; }
     db.measures = db.measures.filter((x) => x.date !== rec.date); db.measures.push(rec);
+    // запись снова существует — снимаем отметку об удалении (иначе синк не дал бы ей вернуться)
+    db.deleted = (db.deleted || []).filter((d) => d.id !== 'm:' + rec.date);
     db.measures.sort((a, b) => (a.date < b.date ? -1 : 1)); markChanged(); toast('Сохранено'); clear(); date.value = todayISO(); refresh();
   };
   put(root, h('h1', {}, 'Замеры'),
@@ -442,7 +444,7 @@ export function bodyView() {
           h('tbody', {}, rows.map(({ m, p }) => h('tr', {},
             h('td', { class: 'dt', title: 'Нажми, чтобы изменить', onclick: () => { date.value = m.date; fill(m.date); window.scrollTo(0, 0); } }, fmtDate(m.date, false)),
             BODY.map(([k]) => h('td', {}, m[k] == null ? h('span', { class: 'muted' }, '—') : [fmtNum(m[k]), dlt(k, m, p)])),
-            h('td', {}, h('button', { class: 'ico', title: 'Удалить запись', 'aria-label': 'Удалить запись', onclick: async () => { if (await confirmBox(`Удалить замер от ${fmtDate(m.date)}?`, 'Удалить')) { db.measures = db.measures.filter((x) => x.date !== m.date); markChanged(); refresh(); } } }, icon('trash')))))))),
+            h('td', {}, h('button', { class: 'ico', title: 'Удалить запись', 'aria-label': 'Удалить запись', onclick: async () => { if (await confirmBox(`Удалить замер от ${fmtDate(m.date)}?`, 'Удалить')) { db.measures = db.measures.filter((x) => x.date !== m.date); (db.deleted ||= []).push({ id: 'm:' + m.date, at: nowISO() }); markChanged(); refresh(); } } }, icon('trash')))))))),
         h('small', { class: 'muted' }, 'Маленькое число — изменение к предыдущему замеру. Нажми на дату, чтобы поправить запись.'));
     })());
   return root;

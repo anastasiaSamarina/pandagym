@@ -5,7 +5,7 @@
 
 import { state, hooks, notify, persistNow, saveDevice, getMedia, putMedia, pendingMedia, markUploaded, normalizeDb } from './store.js';
 import { dbToXlsx, parseAppFormat, readXlsx } from './excel-io.js';
-import { mergeDb } from './model.js';
+import { mergeDb, dataKey } from './model.js';
 import { debounce, nowISO } from './util.js';
 
 // ---------- журнал синхронизации (хранится только на этом устройстве) ----------
@@ -118,30 +118,33 @@ async function doSync() {
       if (attempt) await new Promise((r) => setTimeout(r, 700 * attempt));
       const remote = await getFile(gh().path);
       let changedFromRemote = false;
+      let needPush = true; // файла ещё нет — создаём
       if (remote) {
         let parsed = null;
         try { parsed = await decodeRemote(remote.bytes); } catch (e) { logSync('error', `Файл в репозитории не читается: ${e.message}`); throw new SyncError('Файл в репозитории не читается — это точно файл приложения? Проверь путь в настройках.', 0); }
         if (parsed) {
-          const before = JSON.stringify([state.db.workouts, state.db.measures, state.db.exercises]);
+          const before = dataKey(state.db);
           const merged = mergeDb(state.db, parsed.db);
           Object.assign(state.db, merged); // на месте, чтобы открытые экраны не потеряли ссылку на db
-          changedFromRemote = before !== JSON.stringify([state.db.workouts, state.db.measures, state.db.exercises]);
+          changedFromRemote = before !== dataKey(state.db);
+          // коммитим только если содержимое отличается от того, что уже в репозитории;
+          // раньше сравнение шло по rev, который mergeDb всегда увеличивает, — и каждый синк
+          // отправлял пустой коммит, а два устройства получали «файл постоянно меняется»
+          needPush = dataKey(state.db) !== dataKey(parsed.db);
         }
       }
-      const dirty = state.db.rev !== state.device.syncedRev;
-      if (!remote || dirty) {
-        const revAtStart = state.db.rev;
+      if (needPush) {
         const bytes = await encodeLocal();
         try {
           state.device.sha = await putFile(gh().path, bytes, remote && remote.sha, `Тренировки: синхронизация ${nowISO().slice(0, 16).replace('T', ' ')}`);
         } catch (e) { if (e.message === 'conflict') { logSync('warn', `Конфликт, попытка ${attempt + 1} из 5`); continue; } throw e; } // файл изменился, пока мы работали — читаем заново и сливаем
-        state.device.syncedRev = revAtStart;
+        state.device.syncedRev = state.db.rev;
       } else { state.device.sha = remote.sha; state.device.syncedRev = state.db.rev; }
       await uploadMedia();
       state.device.lastSync = nowISO();
       saveDevice(); await persistNow();
       setSync('idle');
-      logSync('ok', 'Готово' + (changedFromRemote ? ' (подтянуты изменения с другого устройства)' : ''));
+      logSync('ok', needPush ? 'Готово' : 'Готово (изменений не было — коммит не создавался)' + (changedFromRemote ? ', подтянуты изменения с другого устройства' : ''));
       if (changedFromRemote) notify('data');
       return;
     }
@@ -163,14 +166,19 @@ async function uploadMedia() {
 }
 
 /** Картинка по id: сначала локально, иначе скачиваем из репозитория и запоминаем */
+const missingMedia = new Set(); // файлов, которых в репозитории нет — не спрашиваем про них до перезагрузки (иначе каждый показ экрана = запросы к API)
 export async function mediaUrl(id) {
   let m = await getMedia(id);
-  if (!m && isConfigured()) {
-    try { const f = await getFile('media/' + id); if (f) { await putMedia(id, new Blob([f.bytes], { type: mimeOf(id) }), true); m = await getMedia(id); } } catch { /* покажем заглушку */ }
+  if (!m && isConfigured() && !missingMedia.has(id)) {
+    try {
+      const f = await getFile('media/' + id);
+      if (f) { await putMedia(id, new Blob([f.bytes], { type: mimeOf(id) }), true); m = await getMedia(id); }
+      else missingMedia.add(id);
+    } catch { /* покажем заглушку */ }
   }
   return m ? URL.createObjectURL(m.blob) : null;
 }
-const MIMES = { gif: 'image/gif', png: 'image/png', webp: 'image/webp', mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm' };
+const MIMES = { gif: 'image/gif', png: 'image/png', webp: 'image/webp', avif: 'image/avif', bmp: 'image/bmp', ico: 'image/x-icon', heic: 'image/heic', heif: 'image/heif', hif: 'image/heif', mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', '3gp': 'video/3gpp' };
 const mimeOf = (id) => MIMES[(/\.(\w+)$/.exec(id) || [])[1]?.toLowerCase()] || 'image/jpeg';
 
 // ---------- автозапуск ----------
@@ -179,6 +187,11 @@ export function startAutoSync() {
   hooks.requestSync = () => { if (isConfigured()) { if (state.sync.state !== 'syncing') setSync('pending'); soon(); } };
   addEventListener('online', () => isConfigured() && syncNow().catch(() => {}));
   addEventListener('offline', () => { if (isConfigured()) logSync('warn', 'Браузер сообщил: связь пропала'); });
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && isConfigured()) syncNow().catch(() => {}); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || !isConfigured()) return;
+    // только что синхронизировались и менять нечего — не будим радио зря (экономия батареи)
+    const last = state.device.lastSync ? Date.parse(state.device.lastSync) : 0;
+    if (state.sync.state === 'pending' || !last || Date.now() - last > 30000) syncNow().catch(() => {});
+  });
   if (isConfigured()) { setSync('idle'); syncNow().catch(() => {}); }
 }
